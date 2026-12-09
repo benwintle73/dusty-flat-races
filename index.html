@@ -836,7 +836,7 @@ function enterDogs(){
 const rugCss=h=>h.silk&&(h.box||h.no)===2&&(isDogs()||isGold()&&S.race&&S.race.dogs)?RUG2:null;
 
 /* ---------- real greyhound meetings (FormFav fields, simulated races) ---------- */
-const DG_URL="https://nkkhbtrrytctpfwjenrz.supabase.co/functions/v1/otr-dogs";
+const DG_URL="https://ykhrfyodjlccxytkjfvm.supabase.co/functions/v1/otr-dogs";
 let DGM=null,dgBusy="",dgFailed=false;const DGC={};
 function loadDogMeets(force){
   if((DGM&&!force)||dgBusy==="list")return;dgBusy="list";
@@ -1827,7 +1827,7 @@ function tipsHtml(){
   return `<div class="tips"><div class="tips-h"><b>Tips</b><span>${T.basis}. Tap to load a bet.</span></div>${T.tips.map(row).join("")}${v}</div>`;
 }
 /* ---------- real races (PuntersEdge, with Krok Odds as the fallback, via Supabase) ---------- */
-const REAL_URL="https://nkkhbtrrytctpfwjenrz.supabase.co/functions/v1/otr-pe",KROK_URL="https://nkkhbtrrytctpfwjenrz.supabase.co/functions/v1/otr-races";
+const REAL_URL="https://ykhrfyodjlccxytkjfvm.supabase.co/functions/v1/otr-pe",KROK_URL="https://ykhrfyodjlccxytkjfvm.supabase.co/functions/v1/otr-races";
 let REAL_SRC="pe";
 // PuntersEdge first; Krok answers if PuntersEdge is down or has nothing loaded
 function fetchReal(qs=""){
@@ -1860,7 +1860,7 @@ function trackRating(t){const m=String(t||"").match(/(\d+)/);if(m)return clamp(+
    first seen (who's being backed); and Krok's speed map (how each one is expected to settle). The simulated race leans
    on The Mob's chances and the market moves, and each runner races in the position the speed map gives it. Without them
    (further out from the jump) it runs on the market and form as before. */
-const MOB={},MOBAT={},MOB_URL="https://nkkhbtrrytctpfwjenrz.supabase.co/functions/v1/otr-tips";
+const MOB={},MOBAT={},MOB_URL="https://ykhrfyodjlccxytkjfvm.supabase.co/functions/v1/otr-tips";
 const okey2=v=>String(v||"").toLowerCase().replace(/[^a-z0-9]/g,""),ofirst=v=>String(v||"").toLowerCase().replace(/[^a-z]+/g," ").trim().split(" ")[0];
 function loadMob(date,then){
   if(!date)return;if(MOB[date]&&Date.now()-MOBAT[date]<4*60e3){if(then)then();return}MOBAT[date]=Date.now();
@@ -2000,7 +2000,7 @@ function setReal(mi,ri){
    earlier days' meetings stay on to play. No jump times: play a meeting whenever you like, but right through, race after
    race, before you can replay it. Each runner's ability comes from its name and every race is seeded, so everyone's game
    runs it the same way. Runners come back on later days carrying the form from their earlier runs. */
-const GF_URL="https://nkkhbtrrytctpfwjenrz.supabase.co/functions/v1/otr-sim";
+const GF_URL="https://ykhrfyodjlccxytkjfvm.supabase.co/functions/v1/otr-sim";
 let GOLD=null,GLIST=null,gfBusy="",gfFailed=false,NAV_GOLDOLD=false;const GDAY={},GF_POSTED=new Set(),GF_MAKE={H:makeHorse,D:makeDog,N:makePacer};
 const melDay=(t=Date.now())=>new Intl.DateTimeFormat("en-CA",{timeZone:"Australia/Melbourne"}).format(new Date(t));
 function loadGold(force){
@@ -2200,7 +2200,7 @@ function enterHorses(){
 /* ---------- Nan's Tips: her picks for every real race today, horses, dogs and harness ---------- */
 let tipsOpen=false,TIPF="all",TIPL=[];const TIPQ={};
 // Dog and harness meetings Nan follows (chosen on her full tips page) load by themselves; others load when asked, to save the form allowance
-const NAN_URL="https://nkkhbtrrytctpfwjenrz.supabase.co/functions/v1/otr-nan";let FOLLOW=null,ALLOW=null,CREDITS=null;const TIPWANT={};
+const NAN_URL="https://ykhrfyodjlccxytkjfvm.supabase.co/functions/v1/otr-nan";let FOLLOW=null,ALLOW=null,CREDITS=null;const TIPWANT={};
 // PuntersEdge quick form: Nan's backup for dog and harness meetings whose FormFav form isn't loaded (market and recent form)
 const QUICKG={D:null,N:null};let quickAsked=0;
 function loadQuick(){if(Date.now()-quickAsked<10*60e3)return;quickAsked=Date.now();
@@ -2882,7 +2882,7 @@ function renderEnd(){
 }
 const maxBet=()=>S.mode!=="career"?Infinity:TIERS[S.tier].max;
 /* ---------- FormFav form guide for real races (key stays on the server) ---------- */
-const FF_URL="https://nkkhbtrrytctpfwjenrz.supabase.co/functions/v1/otr-form",FF={};
+const FF_URL="https://ykhrfyodjlccxytkjfvm.supabase.co/functions/v1/otr-form",FF={};
 const escH=v=>String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 function ffKey(){return S.mode==="real"&&S.real?`${S.real.date}|${S.track}|${S.real.races[S.idx].number}`:null}
 function ffLoad(){
@@ -3133,7 +3133,7 @@ $("crowdbtn").onclick=()=>{noCrowd=!noCrowd;try{localStorage.setItem("otr_crowd"
 $("mute").onclick=()=>{muted=!muted;if(muted)stopCrowd();$("mute").textContent=muted?"Sound off":"Sound on"};
 
 /* ---------- player accounts and cloud saves (Supabase) ---------- */
-const SB_URL="https://nkkhbtrrytctpfwjenrz.supabase.co",SB_KEY="sb_publishable_1bZLkfdxFTM4w3SWqPklDw_l3leLxxl";
+const SB_URL="https://ykhrfyodjlccxytkjfvm.supabase.co",SB_KEY="sb_publishable_bhXtIIz0IBX7HoqDyrYS4w_WYC6aIj3";
 const K_AUTH="otrauth1",K_SYNC="otrsync1",K_GUEST="otrguest1";
 const lsGet=k=>{try{return JSON.parse(localStorage.getItem(k))}catch(e){return null}};
 const lsSet=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}};
