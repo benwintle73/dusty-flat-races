@@ -3,17 +3,18 @@
 // out by each page from the official results.
 // GET ?date=YYYY-MM-DD -> {date, picks:[...]}
 // POST {date, picks:[{id, code, venue, no, jump, kind, sel:[{no,name}], price, p, why}]} adds any new picks (today only,
-//   race not yet jumped, one pick a race, at most 60 a day) -> {date, picks}
+//   race not yet jumped, one pick a race, at most 150 a day) -> {date, picks}
 // POST ?run=1 (pg_cron every 5 minutes, x-nan-key) works the picks out here for races jumping in the next 90 minutes, so the
 //   list fills all day whether or not anyone has Nan's Tips open. Pages still add picks the same way when they're open.
 const SB = Deno.env.get('SUPABASE_URL')!;
 const SR = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
+const KROK = Deno.env.get('KROK_API_KEY') || '';
 const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': 'GET, POST, OPTIONS', 'content-type': 'application/json' };
 const out = (b: unknown, s = 200) => new Response(JSON.stringify(b), { status: s, headers: cors });
 const db = (path: string, init: RequestInit = {}) => fetch(`${SB}/rest/v1/${path}`, { ...init, headers: { apikey: SR, authorization: `Bearer ${SR}`, 'content-type': 'application/json', ...(init.headers || {}) } });
 const get = async (t: string, day: string) => ((await (await db(`${t}?day=eq.${encodeURIComponent(day)}&select=payload,fetched_at`)).json()) as any[])[0] || null;
 const sydney = (d = new Date()) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Australia/Sydney' }).format(d);
-const KINDS = new Set(['win', 'ew', 'tri', 'rough']);
+const KINDS = new Set(['win', 'ew', 'tri', 'rough', 'value']);
 const str = (x: unknown, n: number) => String(x ?? '').replace(/[<>]/g, '').slice(0, n);
 const num = (x: unknown) => { const n = Number(x); return Number.isFinite(n) ? Math.round(n * 1000) / 1000 : null; };
 async function load(date: string) { const r = ((await (await db(`otr_race_cache?day=eq.best:${date}&select=payload`)).json()) as any[])[0]; return (r?.payload?.picks || []) as any[]; }
@@ -24,14 +25,14 @@ function clean(p: any) {
   const sel = Array.isArray(p.sel) ? p.sel.slice(0, 3).map((u: any) => ({ no: num(u?.no), name: str(u?.name, 40) })).filter((u: any) => u.name) : [];
   if (!sel.length || (kind === 'tri' && sel.length !== 3)) return null;
   const id = str(p.id, 120); if (!id) return null;
-  return { id, code, venue: str(p.venue, 40), no: num(p.no), jump: new Date(jump).toISOString(), kind, sel, price: num(p.price), p: num(p.p), why: str(p.why, 160), at: new Date().toISOString() };
+  return { id, code, venue: str(p.venue, 40), no: num(p.no), jump: new Date(jump).toISOString(), kind, sel, price: num(p.price), p: num(p.p), why: str(p.why, 160), ...(kind === 'value' ? { bk: str(p.bk, 24) || null, fair: num(p.fair), edge: num(p.edge) } : {}), at: new Date().toISOString() };
 }
 async function addPicks(date: string, list: any[]) {
   const have = await load(date), ids = new Set(have.map((p) => p.id)), now = Date.now();
   const add = list.map(clean).filter((p: any) => p && !ids.has(p.id) && Date.parse(p.jump) > now + 60e3);
   if (!add.length) return { picks: have, added: 0 };
   const picks = [...have]; let added = 0;
-  for (const p of add) { if (picks.length >= 60) break; if (!picks.some((x) => x.id === p.id)) { picks.push(p); added++; } }
+  for (const p of add) { if (picks.length >= 150) break; if (!picks.some((x) => x.id === p.id)) { picks.push(p); added++; } }
   picks.sort((a, b) => Date.parse(a.jump) - Date.parse(b.jump));
   await db('otr_race_cache?on_conflict=day', { method: 'POST', headers: { prefer: 'resolution=merge-duplicates' }, body: JSON.stringify({ day: `best:${date}`, payload: { picks }, fetched_at: new Date().toISOString() }) });
   return { picks, added };
@@ -125,8 +126,85 @@ function pick(r: any, T: Record<string, Map<string, number>>, mc: Map<string, nu
   return null;
 }
 
+/* ---------- Value bets: no tipping, just price ----------
+   The fair price of each runner is the bookmakers' consensus with their margin taken out: each runner's middle price across
+   all the bookmakers PuntersEdge reads, turned into a chance and scaled so the field adds to 100%. A value bet is a runner
+   one bookmaker is paying at least 4% over that fair price (at least four bookmakers pricing it, fair price $1.50-$21, the
+   market framed for the whole field, prices no more than 25 minutes old). One a race, the biggest overlay, locked in the
+   last 15 minutes before the jump. Kept apart from the tipsters' picks (its own id, V|...), so its record stands alone. */
+const slugV = (s: unknown) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+function valueOf(code: string, venue: string, no: number, jump: string, runners: any[]) {
+  const rs = (runners || []).filter((u) => Number(u.win) > 1);
+  if (rs.length < 4 || rs.length < (runners || []).length) return null;
+  const tot = rs.reduce((a, u) => a + 1 / Number(u.win), 0); if (!(tot > 0)) return null;
+  let best: any = null;
+  for (const u of rs) {
+    const p = 1 / Number(u.win) / tot, fair = 1 / p, bp = Number(u.best);
+    if (!(bp > 1) || Number(u.nb) < 4 || fair < 1.5 || fair > 21) continue;
+    const edge = bp / fair - 1;
+    if (edge >= .04 && edge <= .6 && (!best || edge > best.edge)) best = { u, p, fair, bp, edge };
+  }
+  if (!best) return null;
+  const r2 = (x: number) => Math.round(x * 100) / 100;
+  return { id: `V|${code}|${slugV(venue)}|${no}`, code, venue, no, jump, kind: 'value', sel: [{ no: best.u.no, name: best.u.name }], price: best.bp, p: best.p, bk: best.u.bk || null, fair: r2(best.fair), edge: r2(best.edge),
+    why: `$${best.bp} with ${best.u.bk || 'one bookie'} · fair $${r2(best.fair)} · ${Math.round(best.edge * 100)}% over` };
+}
+// Krok's live prices for one code (when PuntersEdge's are out of date or out of credits): every fixed-odds bookmaker's win price
+const medianN = (a: number[]) => { const x = a.slice().sort((p, q) => p - q); return x.length ? x[Math.floor((x.length - 1) / 2)] : null; };
+const titleV = (s: unknown) => String(s || '').toLowerCase().replace(/\s+/g, ' ').trim().replace(/(^|[\s-])[a-z]/g, (c) => c.toUpperCase());
+async function krokLive(today: string, type: string) {
+  const r = await fetch(`https://krokodds.com.au/api/v1/racing/meetings?date=${today}&country=AU&race_type=${type}&full=1&limit=50`, { headers: { 'X-API-Key': KROK } });
+  const left = Number(r.headers.get('x-credits-remaining'));
+  if (Number.isFinite(left) && r.headers.get('x-credits-remaining') !== null) {
+    const meta = (await get('otr_race_cache', 'meta'))?.payload || {};
+    await db('otr_race_cache?on_conflict=day', { method: 'POST', headers: { prefer: 'resolution=merge-duplicates' }, body: JSON.stringify({ day: 'meta', payload: { ...meta, rem: left }, fetched_at: new Date().toISOString() }) });
+  }
+  if (!r.ok) throw new Error(`krok ${r.status}`);
+  const j = await r.json(), races: any[] = [];
+  for (const m of j.data || []) {
+    if ((m.country && m.country !== 'AU') || (m.type && m.type !== type)) continue;
+    for (const ra of m.races || []) {
+      const runners = (ra.runners || []).filter((u: any) => !u.is_scratched).map((u: any) => {
+        let best: number | null = null, bk = '', nb = 0; const all: number[] = [];
+        for (const o of u.odds || []) { if (o.bookmaker_type !== 'fixed' || o.stale) continue; const w = Number(o.win); if (!(w > 1)) continue; all.push(w); nb++;
+          if (best == null || w > best) { best = w; bk = String(o.bookmaker_name ?? o.bookmaker ?? o.name ?? o.key ?? '').trim().slice(0, 24); } }
+        return { no: Number(u.number), name: titleV(u.name), win: medianN(all), best, bk: bk || null, nb };
+      });
+      races.push({ venue: titleV(m.venue), n: ra.number, jump: ra.jump_time, runners });
+    }
+  }
+  return races;
+}
+async function runValue(today: string, winMin = 15, dry = false) {
+  const now = Date.now(), lo = now + 2 * 60e3, hi = now + winMin * 60e3, inWin = (j: unknown) => { const t = Date.parse(String(j)); return t > lo && t <= hi; };
+  // nudge otr-pe to refresh (it keeps to its own intervals and credit budget)
+  await Promise.all(['quick=greyhound', 'quick=harness', 'lite=today'].map((q) => fetch(`${SB}/functions/v1/otr-pe?${q}`).then((x) => x.text()).catch(() => null)));
+  const [card, qD, qN] = await Promise.all([get('otr_race_cache', `pe:card:${today}`), get('otr_race_cache', 'pe:quick:greyhound'), get('otr_race_cache', 'pe:quick:harness')]);
+  const fresh = (row: any) => row && now - Date.parse(row.fetched_at) < 25 * 60e3, picks: any[] = [];
+  if (fresh(card)) for (const m of card.payload?.meetings || []) for (const r of m.races || []) if (!r.est && inWin(r.jump)) { const v = valueOf('H', m.venue, r.number, r.jump, r.runners); if (v) picks.push(v); }
+  for (const [code, row] of [['D', qD], ['N', qN]] as [string, any][]) if (fresh(row)) for (const r of row.payload?.races || []) if (inWin(r.jump)) { const v = valueOf(code, r.venue, r.n, r.jump, r.runners); if (v) picks.push(v); }
+  // codes with no fresh PuntersEdge prices: ask Krok, only when one of its races is in the window and credits are healthy
+  const need = ['H', 'D', 'N'].filter((c) => !fresh(c === 'H' ? card : c === 'D' ? qD : qN));
+  if (need.length && KROK) {
+    const rem = Number((await get('otr_race_cache', 'meta'))?.payload?.rem);
+    const h = Number(new Intl.DateTimeFormat('en-AU', { timeZone: 'Australia/Sydney', hour: 'numeric', hourCycle: 'h23' }).format(new Date()));
+    const codes = h >= 9 && h < 24 ? need : []; // 1 Krok credit a code each run, racing hours only
+    if (codes.length && (!Number.isFinite(rem) || rem > 2000)) await Promise.all(codes.map(async (c) => {
+      try { for (const r of await krokLive(today, c === 'H' ? 'T' : c === 'D' ? 'G' : 'H')) if (inWin(r.jump)) { const v = valueOf(c, r.venue, r.n, r.jump, r.runners); if (v) picks.push(v); } }
+      catch (e) { console.error('krok value', c, String(e)); }
+    }));
+  }
+  if (dry) return picks as any;
+  return picks.length ? (await addPicks(today, picks)).added : 0;
+}
+
 async function run() {
-  const today = sydney(), now = Date.now();
+  const today = sydney();
+  let value = 0; try { value = await runValue(today); } catch (e) { console.error('value', String(e)); }
+  return { ...(await runTips(today)), value };
+}
+async function runTips(today: string) {
+  const now = Date.now();
   const rows = await (await db(`otr_nan_log?date=eq.${today}&jump=gt.${new Date(now + 2 * 60e3).toISOString()}&jump=lt.${new Date(now + 90 * 60e3).toISOString()}&select=id,code,venue,race,jump,picks`)).json() as any[];
   if (!rows?.length) return { races: 0, added: 0 };
   const have = new Set((await load(today)).map((p) => p.id)), todo = rows.filter((r) => !have.has(pageId(r)));
@@ -168,6 +246,7 @@ Deno.serve(async (req) => {
     if (u.searchParams.get('run')) {
       const want = (await get('otr_race_cache', 'nan:key'))?.payload?.k;
       if (!want || req.headers.get('x-nan-key') !== want) return out({ error: 'Not allowed.' }, 403);
+      const vt = Number(u.searchParams.get('vtest')); if (vt > 0) return out({ picks: await runValue(today, Math.min(vt, 600), true) });
       return out(await run());
     }
     if (req.method === 'GET') {

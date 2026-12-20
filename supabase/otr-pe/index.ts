@@ -85,6 +85,13 @@ function formPrices(runners: any[]) {
   const sum = sc.reduce((x, y) => x + y, 0);
   return sc.map((x) => Math.min(101, Math.max(1.4, Math.round((1 / ((x / sum) * 1.16)) * 10) / 10)));
 }
+// the best price on offer for a runner, who's offering it, and how many bookmakers are pricing it (Best Bets' value bets)
+const bkName = (x: any) => String(x?.bookmaker ?? x?.bookmaker_name ?? x?.name ?? x?.key ?? x?.code ?? x?.title ?? '').trim().slice(0, 24);
+function bestOf(books: any[]) {
+  let best: number | null = null, bk = '', nb = 0;
+  for (const x of books || []) { const w = Number(x?.win_price); if (!(w > 1)) continue; nb++; if (best == null || w > best) { best = w; bk = bkName(x); } }
+  return { best, bk: bk || null, nb };
+}
 const median = (a: number[]) => { const s = a.slice().sort((x, y) => x - y); return s.length ? s[Math.floor((s.length - 1) / 2)] : null; };
 
 async function pullCard(date: string, today: boolean) {
@@ -119,7 +126,7 @@ async function pullCard(date: string, today: boolean) {
         const b = byNo.get(Number(u.number));
         const books = (b?.bookmakers || []).map((x: any) => Number(x.win_price)).filter((v: number) => v > 1);
         const places = (b?.bookmakers || []).map((x: any) => Number(x.place_price)).filter((v: number) => v > 1);
-        return { no: u.number, name: title(u.runner_name), jockey: u.jockey ? title(u.jockey) : null, trainer: u.trainer ? title(u.trainer) : null, barrier: u.barrier, weight: u.weight_kg ?? null, win: median(books), place: median(places), form: u.last10 || null, silks: null, speed: null, age: u.age ?? null, sex: u.sex ?? null };
+        return { no: u.number, name: title(u.runner_name), jockey: u.jockey ? title(u.jockey) : null, trainer: u.trainer ? title(u.trainer) : null, barrier: u.barrier, weight: u.weight_kg ?? null, win: median(books), place: median(places), ...bestOf(b?.bookmakers || []), form: u.last10 || null, silks: null, speed: null, age: u.age ?? null, sex: u.sex ?? null };
       });
       if (field.length < 4) continue;
       const est = field.some((x: any) => !x.win);
@@ -231,7 +238,7 @@ async function quick(cat: 'greyhound' | 'harness', k: number) {
           const gone = new Set(scr.map((x: any) => x.no));
           const runners = (r.runners || []).filter((u: any) => !gone.has(Number(u.number))).map((u: any) => {
             const books = (u.bookmakers || []).map((x: any) => Number(x.win_price)).filter((v: number) => v > 1);
-            return { no: Number(u.number), name: title(u.name), box: u.barrier ?? null, form: u.form || '', trainer: u.trainer ? title(u.trainer) : null, win: median(books) };
+            return { no: Number(u.number), name: title(u.name), box: u.barrier ?? null, form: u.form || '', trainer: u.trainer ? title(u.trainer) : null, win: median(books), ...bestOf(u.bookmakers || []) };
           });
           races.push({ venue: title(r.venue_canonical || r.venue), n: r.race_number, name: title(r.race_name), dist: r.distance_m, jump: r.start_time, runners, scr });
         }
