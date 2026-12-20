@@ -7,6 +7,8 @@
 // Every upstream call is made lazily when a player asks, at most once per interval. The intervals follow the budget:
 // k = 45 / (credits left per day until the reset on the 1st), kept between 0.1 and 8. A big plan (Plus: 140,000 a month)
 // gives k = 0.1: cards every 18 minutes, results every 3, quick form every 12. A thin month stretches them up to 8x.
+// When PuntersEdge has no card for today or tomorrow (out of credits or down), Krok's saved copy (otr-races, card:<date>)
+// and its results are served instead. Out of credits, PuntersEdge is re-checked every 3 hours so a top-up is picked up.
 const SB = Deno.env.get('SUPABASE_URL')!;
 const SR = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
 const KEY = Deno.env.get('PUNTERSEDGE_API_KEY') || '';
@@ -14,7 +16,7 @@ const PE = 'https://api.puntersedge.online';
 const KROK = Deno.env.get('KROK_API_KEY') || '';
 const KROK_API = 'https://krokodds.com.au/api/v1';
 const KROK_FLOOR = 10;
-const CARD_EVERY = 3 * 3600e3, RES_EVERY = 30 * 60e3, RES_COOLDOWN = 10 * 60e3, OLD_RES_EVERY = 3 * 3600e3, FLOOR = 25;
+const CARD_EVERY = 3 * 3600e3, RES_EVERY = 30 * 60e3, RES_COOLDOWN = 10 * 60e3, OLD_RES_EVERY = 3 * 3600e3, FLOOR = 25, PROBE_EVERY = 3 * 3600e3;
 const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'content-type': 'application/json' };
 const db = (path: string, init: RequestInit = {}) => fetch(`${SB}/rest/v1/${path}`, { ...init, headers: { apikey: SR, authorization: `Bearer ${SR}`, 'content-type': 'application/json', ...(init.headers || {}) } });
 const put = (day: string, payload: unknown) => db('otr_race_cache?on_conflict=day', { method: 'POST', headers: { prefer: 'resolution=merge-duplicates' }, body: JSON.stringify({ day, payload, fetched_at: new Date().toISOString() }) });
@@ -49,11 +51,14 @@ function toUtc(date: string, local: string, tz: string) {
 }
 
 let meta: { rem: number; reset?: string; limit?: number } | null = null;
+let probe = false; // out of credits, but long enough since the last look to check once for a top-up
 async function pe(path: string) {
   const r = await fetch(PE + path, { headers: { 'X-API-Key': KEY } });
+  probe = false;
   const rem = Number(r.headers.get('x-credits-remaining'));
   const lim = Number(r.headers.get('x-credits-limit'));
-  if (Number.isFinite(rem)) { meta = { rem, limit: Number.isFinite(lim) && lim > 0 ? lim : meta?.limit }; await put('pe:meta', meta); }
+  if (Number.isFinite(rem) && r.headers.get('x-credits-remaining') !== null) { meta = { rem, limit: Number.isFinite(lim) && lim > 0 ? lim : meta?.limit }; await put('pe:meta', meta); }
+  else if (r.status === 402) { meta = { rem: 0, limit: meta?.limit }; await put('pe:meta', meta); }
   if (r.status === 402) throw new Error('budget');
   if (!r.ok) throw new Error(`upstream ${r.status}`);
   return await r.json();
@@ -197,7 +202,7 @@ async function pullResults(date: string) {
 }
 // Official results for one day, grouped by meeting, with races still to run listed from the card
 async function dayResults(date: string, today: string, k: number) {
-  const card = (await getRow(`pe:card:${date}`))?.payload, resx = await getRow(`pe:resx:${date}`), res = await getRow(`pe:res:${date}`);
+  const card = (await getRow(`pe:card:${date}`))?.payload || (await getRow(`card:${date}`))?.payload, resx = await getRow(`pe:resx:${date}`), res = await getRow(`pe:res:${date}`);
   const at = resx?.payload?.v === 2 ? resx.payload.resAt || 0 : 0, open = res?.payload?.open; // older copies lacked prices
   const jumps = card ? card.meetings.flatMap((m: any) => m.races.map((r: any) => Date.parse(r.jump))).filter(Number.isFinite) : [];
   const due = date === today
@@ -262,7 +267,8 @@ async function krokQuick(cat: 'greyhound' | 'harness', k: number) {
   const day = `krok:quick:${cat}`, row = await getRow(day);
   const rem = Number((await getRow('meta'))?.payload?.rem);
   if (Number.isFinite(rem) && rem < KROK_FLOOR) return false;
-  if (fresh(row, 2 * 3600e3 * k * (Number.isFinite(rem) && rem < 1000 ? 2 : 1))) return false;
+  // plenty of Krok credits (PuntersEdge out): keep prices fresh every 20 minutes; otherwise follow the budget as before
+  if (fresh(row, Number.isFinite(rem) && rem > 5000 ? 20 * 60e3 : 2 * 3600e3 * k * (Number.isFinite(rem) && rem < 1000 ? 2 : 1))) return false;
   if (!await claim(`kquick:${cat}`)) return false;
   try {
     const r = await fetch(`${KROK_API}/racing/meetings?date=${sydney()}&country=AU&race_type=${cat === 'greyhound' ? 'G' : 'H'}&full=1&limit=50`, { headers: { 'X-API-Key': KROK } });
@@ -298,16 +304,32 @@ async function rows() {
 async function respond(today: string, extra: Record<string, unknown> = {}, lite: string | null = null) {
   const all = await rows();
   const cards = all.filter((r) => r.day.startsWith('pe:card:') && r.payload && r.day.slice(8) >= today).sort((a, b) => a.day.localeCompare(b.day));
-  let days = cards.map((r) => ({ date: r.day.slice(8), meetings: r.payload.meetings })).filter((d) => d.meetings.length);
+  let days: any[] = cards.map((r) => ({ date: r.day.slice(8), meetings: r.payload.meetings })).filter((d) => d.meetings.length);
+  // PuntersEdge has no card for a day (out of credits or down): use Krok's saved copy and its results.
+  // otr-races only fetches Krok's card when asked, so ask it here when today's or tomorrow's copy is missing (it fetches once).
+  { const need = [today, addDays(today, 1)].filter((d) => !days.find((x) => x.date === d));
+    if (need.length && (await Promise.all(need.map((d) => getRow(`card:${d}`)))).some((r) => !r?.payload?.meetings?.length)) { try { await (await fetch(`${SB}/functions/v1/otr-races`)).text(); } catch (e) { console.error('otr-races', String(e)); } } }
+  const backup: Record<string, unknown> = {}, used: string[] = [];
+  for (const d of [today, addDays(today, 1)]) {
+    if (days.find((x) => x.date === d)) continue;
+    const kc = await getRow(`card:${d}`);
+    if (!kc?.payload?.meetings?.length) continue;
+    days.push({ date: d, meetings: kc.payload.meetings }); used.push(d);
+    const kr = await getRow(`results:${d}`);
+    if (kr?.payload?.races) backup[d] = kr.payload.races;
+  }
+  days.sort((a, b) => a.date.localeCompare(b.date));
   const want = lite === 'today' ? today : lite === 'tomorrow' ? (days.find((d) => d.date > today)?.date || addDays(today, 1)) : null;
   if (want) days = days.filter((d) => d.date === want);
   const results: Record<string, unknown> = {};
+  for (const [d, r] of Object.entries(backup)) if (!want || d === want) Object.assign(results, r);
   for (const r of all) if (r.day.startsWith('pe:res:') && r.payload && (!want || r.day.slice(7) === want)) Object.assign(results, r.payload.races);
   const m = all.find((r) => r.day === 'pe:meta')?.payload;
-  return new Response(JSON.stringify({ src: 'pe', today, days, results, credits: m ? m.rem : null, ...(want ? { lite: want } : { meetings: days[0]?.meetings || [] }), ...extra }), { headers: cors });
+  const backupFor = used.filter((d) => !want || d === want);
+  return new Response(JSON.stringify({ src: backupFor.length ? 'krok' : 'pe', today, days, results, credits: m ? m.rem : null, ...(backupFor.length ? { backup: backupFor } : {}), ...(want ? { lite: want } : { meetings: days[0]?.meetings || [] }), ...extra }), { headers: cors });
 }
 async function maybe(name: string, due: boolean, fn: () => Promise<void>) {
-  if (!due || (meta && meta.rem < FLOOR)) return;
+  if (!due || (meta && meta.rem < FLOOR && !probe)) return;
   if (!await claim(name)) return;
   try { await fn(); } catch (e) { console.error(name, String(e)); } finally { await release(name); }
 }
@@ -318,7 +340,9 @@ Deno.serve(async (req: Request) => {
   const q = new URL(req.url).searchParams, today = sydney(), hour = sydHour();
   const lite = q.get('lite') === 'today' || q.get('lite') === 'tomorrow' ? q.get('lite') : null;
   try {
-    meta = (await getRow('pe:meta'))?.payload || null;
+    const mrow = await getRow('pe:meta');
+    meta = mrow?.payload || null;
+    probe = !!(meta && meta.rem < FLOOR && mrow && Date.now() - Date.parse(mrow.fetched_at) > PROBE_EVERY);
     const k = slow();
     const qc = q.get('quick');
     if (qc === 'greyhound' || qc === 'harness') return new Response(JSON.stringify(await quick(qc, k)), { headers: cors });
@@ -333,7 +357,7 @@ Deno.serve(async (req: Request) => {
       const res = await getRow(`pe:res:${date}`);
       if (res?.payload?.resAt && res.payload.open === 0) return respond(today, { status: 'final' });
       if (res?.payload?.resAt && Date.now() - res.payload.resAt < RES_COOLDOWN * k) return respond(today, { status: 'cooldown', next: res.payload.resAt + RES_COOLDOWN * k });
-      if (meta && meta.rem < FLOOR) return respond(today, { status: 'budget' });
+      if (meta && meta.rem < FLOOR && !probe) return respond(today, { status: 'budget' });
       let ok = false;
       await maybe(`res:${date}`, true, async () => { await pullResults(date); ok = true; });
       return respond(today, { status: ok ? 'updated' : 'cooldown', next: Date.now() + 60e3 });
@@ -358,3 +382,4 @@ Deno.serve(async (req: Request) => {
     return new Response(JSON.stringify({ error: 'Race data is unavailable right now.', days: [], results: {}, meetings: [] }), { status: 502, headers: cors });
   }
 });
+
